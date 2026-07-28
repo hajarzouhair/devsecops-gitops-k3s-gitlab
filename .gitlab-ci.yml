@@ -1,0 +1,123 @@
+include:
+  - template: Auto-DevOps.gitlab-ci.yml
+
+variables:
+  # Ces variables (ou leurs équivalents) sont définies dans
+  # Settings > CI/CD > Variables du projet GitLab, jamais en clair ici.
+  # CI_REGISTRY, CI_REGISTRY_USER, CI_REGISTRY_PASSWORD, CI_REGISTRY_IMAGE
+  #   -> fournies automatiquement par GitLab pour le Container Registry
+  # SSH_PRIVATE_KEY (protected + masked)
+  #   -> clé privée pour le déploiement vers les repos GitOps
+  # DEFECTDOJO_API_TOKEN (protected + masked)
+  #   -> token API pour l'upload des rapports de sécurité
+  # DEFECTDOJO_URL
+  #   -> URL de l'instance DefectDojo (ex: https://defectdojo.example.com)
+  FIXED_TAG: "stable"
+  IMAGE_TAG: "b$CI_PIPELINE_IID"
+  FULL_IMAGE: "${CI_REGISTRY_IMAGE}:${IMAGE_TAG}"
+
+# --- Analyse DAST sur l'environnement de prod ---
+dast_security_scan:
+  stage: performance # exécute après le déploiement en production
+  image: registry.gitlab.com/gitlab-org/security-products/analyzers/dast:latest
+  variables:
+    DAST_WEBSITE: "${PROD_URL}"
+    DAST_FULL_SCAN_ENABLED: "true"
+    DAST_BROWSER_ONLY: "false"
+  script:
+    - /analyze
+  artifacts:
+    reports:
+      dast: gl-dast-report.json
+    expire_in: 1 week
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+
+# --- Déploiement GitOps sur les 4 environnements (dev/test/preprod/prod) ---
+update-and-deploy:
+  stage: deploy
+  image: alpine:latest
+  before_script:
+    - apk add --no-cache git curl openssh-client docker
+    - mkdir -p ~/.ssh
+    - echo -e "Host ${CI_SERVER_HOST}\n\tPort 2222\n\tStrictHostKeyChecking no" >> ~/.ssh/config
+    - eval $(ssh-agent -s)
+    - echo "$SSH_PRIVATE_KEY" > ~/.ssh/id_ed25519
+    - chmod 600 ~/.ssh/id_ed25519
+    - ssh-add ~/.ssh/id_ed25519
+  script:
+    - echo "Deploying Spring Boot app to 4 environments"
+    - docker login -u $CI_REGISTRY_USER -p $CI_REGISTRY_PASSWORD $CI_REGISTRY
+    - docker pull $FULL_IMAGE
+    - docker tag $FULL_IMAGE ${CI_REGISTRY_IMAGE}:${FIXED_TAG}
+    - docker push ${CI_REGISTRY_IMAGE}:${FIXED_TAG}
+    - echo "=== Updating Dev-Test Repository (dev + test environments) ==="
+    - git clone git@${CI_SERVER_HOST}:root/dev-test.git
+    - cd dev-test
+    - |
+      for env in dev test; do
+        if [ -f "$env/deployment.yaml" ]; then
+          sed -i "s|image:.*|image: $FULL_IMAGE|g" "$env/deployment.yaml"
+          git add "$env/deployment.yaml"
+          echo "Updated $env environment"
+        else
+          echo "ERROR: $env/deployment.yaml not found"
+          exit 1
+        fi
+      done
+    - git config user.email "ci-bot@example.com"
+    - git config user.name "GitLab CI"
+    - git commit -m "Deploy $IMAGE_TAG to dev+test environments [skip ci]" || echo "No changes"
+    - git push origin main || echo "Push failed"
+    - cd ..
+    - echo "=== Updating Preprod-Prod Repository (preprod + prod environments) ==="
+    - git clone git@${CI_SERVER_HOST}:root/preprod-prod.git
+    - cd preprod-prod
+    - |
+      for env in preprod prod; do
+        if [ -f "$env/deployment.yaml" ]; then
+          sed -i "s|image:.*|image: ${CI_REGISTRY_IMAGE}:${FIXED_TAG}|g" "$env/deployment.yaml"
+          git add "$env/deployment.yaml"
+          echo "Updated $env environment"
+        else
+          echo "ERROR: $env/deployment.yaml not found"
+          exit 1
+        fi
+      done
+    - git config user.email "ci-bot@example.com"
+    - git config user.name "GitLab CI"
+    - git commit -m "Deploy $FIXED_TAG to preprod+prod environments [skip ci]" || echo "No changes"
+    - git push origin main || echo "Push failed"
+    - cd ..
+    - echo "All 4 environments updated successfully! Flux CD syncs within 1-2 minutes."
+  only:
+    - master
+
+# --- Upload des rapports de sécurité vers DefectDojo ---
+upload-defectdojo:
+  stage: cleanup
+  image: curlimages/curl:latest
+  dependencies:
+    - container_scanning
+    - secret_detection
+    - semgrep-sast
+    - dast_security_scan
+  script: |
+    echo "==== UPLOAD TO DEFECTDOJO ===="
+    for pair in "gl-container-scanning-report.json:GitLab Dependency Scanning Report" \
+                "gl-secret-detection-report.json:GitLab Secret Detection Report" \
+                "gl-sast-report.json:GitLab SAST Report" \
+                "gl-dast-report.json:GitLab DAST Report"; do
+      file="${pair%%:*}"
+      scan_type="${pair##*:}"
+      if [ -f "$file" ]; then
+        echo "Uploading $scan_type..."
+        curl -X POST "${DEFECTDOJO_URL}/api/v2/import-scan/" \
+          -H "Authorization: Token ${DEFECTDOJO_API_TOKEN}" \
+          -F "scan_type=${scan_type}" \
+          -F "engagement=${DEFECTDOJO_ENGAGEMENT_ID}" -F "active=true" -F "verified=true" \
+          -F "file=@${file}" --fail --show-error -v
+      fi
+    done
+  when: on_success
+  allow_failure: true

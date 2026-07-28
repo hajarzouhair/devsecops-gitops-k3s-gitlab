@@ -1,0 +1,319 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Flux GitOps Architecture Dashboard</title>
+
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: "Segoe UI", Arial, sans-serif;
+            background: #f4f7fb;
+            color: #1f2937;
+            padding: 30px;
+        }
+
+        .container {
+            max-width: 1400px;
+            margin: auto;
+        }
+
+        header {
+            background: #1e293b;
+            color: white;
+            padding: 35px;
+            border-radius: 14px;
+            margin-bottom: 25px;
+        }
+
+        header h1 {
+            font-size: 2.2rem;
+            margin-bottom: 10px;
+        }
+
+        header p {
+            color: #cbd5e1;
+            line-height: 1.6;
+        }
+
+        .notice {
+            margin-top: 18px;
+            padding: 12px 15px;
+            background: #334155;
+            border-radius: 8px;
+            font-size: 0.9rem;
+        }
+
+        .grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+            gap: 20px;
+        }
+
+        .card {
+            background: white;
+            border-radius: 12px;
+            padding: 25px;
+            box-shadow: 0 4px 15px rgba(15, 23, 42, 0.08);
+        }
+
+        .card h2 {
+            margin-bottom: 18px;
+            font-size: 1.25rem;
+        }
+
+        .architecture {
+            grid-column: 1 / -1;
+        }
+
+        .flow {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            flex-wrap: wrap;
+            gap: 10px;
+            padding: 25px 5px;
+        }
+
+        .node {
+            background: #e2e8f0;
+            border-radius: 8px;
+            padding: 14px 18px;
+            text-align: center;
+            font-weight: 600;
+        }
+
+        .arrow {
+            font-size: 1.5rem;
+            color: #64748b;
+        }
+
+        .environment {
+            padding: 15px;
+            border-bottom: 1px solid #e5e7eb;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }
+
+        .environment:last-child {
+            border-bottom: none;
+        }
+
+        .status {
+            background: #e2e8f0;
+            padding: 5px 10px;
+            border-radius: 20px;
+            font-size: 0.8rem;
+            font-weight: 600;
+        }
+
+        ul {
+            list-style: none;
+        }
+
+        li {
+            padding: 8px 0;
+            border-bottom: 1px solid #f1f5f9;
+        }
+
+        li:last-child {
+            border-bottom: none;
+        }
+
+        .command {
+            background: #0f172a;
+            color: #e2e8f0;
+            padding: 12px;
+            margin: 8px 0;
+            border-radius: 6px;
+            font-family: Consolas, monospace;
+            font-size: 0.85rem;
+            overflow-x: auto;
+        }
+
+        .footer {
+            margin-top: 25px;
+            text-align: center;
+            color: #64748b;
+            font-size: 0.85rem;
+        }
+
+        @media (max-width: 700px) {
+            body {
+                padding: 15px;
+            }
+
+            header h1 {
+                font-size: 1.7rem;
+            }
+
+            .arrow {
+                transform: rotate(90deg);
+            }
+        }
+    </style>
+</head>
+
+<body>
+
+<div class="container">
+
+    <header>
+        <h1>Flux GitOps Architecture Dashboard</h1>
+
+        <p>
+            Static presentation of the DevSecOps and GitOps deployment architecture.
+            The interface documents the desired deployment flow and does not query
+            the Kubernetes API directly.
+        </p>
+
+        <div class="notice">
+            Status displayed below represents configured environments,
+            not real-time cluster health.
+        </div>
+    </header>
+
+    <div class="grid">
+
+        <!-- Architecture -->
+        <section class="card architecture">
+            <h2>GitOps Deployment Flow</h2>
+
+            <div class="flow">
+                <div class="node">Developer</div>
+                <div class="arrow">→</div>
+
+                <div class="node">GitLab CI/CD</div>
+                <div class="arrow">→</div>
+
+                <div class="node">Container Registry</div>
+                <div class="arrow">→</div>
+
+                <div class="node">GitOps Repository</div>
+                <div class="arrow">→</div>
+
+                <div class="node">FluxCD</div>
+                <div class="arrow">→</div>
+
+                <div class="node">K3s / Kubernetes</div>
+            </div>
+        </section>
+
+        <!-- Environments -->
+        <section class="card">
+            <h2>Environments</h2>
+
+            <div class="environment">
+                <span>Development</span>
+                <span class="status">Configured</span>
+            </div>
+
+            <div class="environment">
+                <span>Testing</span>
+                <span class="status">Configured</span>
+            </div>
+
+            <div class="environment">
+                <span>Pre-Production</span>
+                <span class="status">Configured</span>
+            </div>
+
+            <div class="environment">
+                <span>Production</span>
+                <span class="status">Configured</span>
+            </div>
+        </section>
+
+        <!-- GitOps -->
+        <section class="card">
+            <h2>GitOps Components</h2>
+
+            <ul>
+                <li>GitLab CI/CD</li>
+                <li>GitOps repositories</li>
+                <li>FluxCD reconciliation</li>
+                <li>Kustomize manifests</li>
+                <li>Kubernetes namespaces</li>
+                <li>K3s cluster</li>
+            </ul>
+        </section>
+
+        <!-- Security -->
+        <section class="card">
+            <h2>DevSecOps Controls</h2>
+
+            <ul>
+                <li>SAST / Semgrep</li>
+                <li>Secret Detection</li>
+                <li>Container Scanning</li>
+                <li>DAST / OWASP ZAP</li>
+                <li>DefectDojo reporting</li>
+                <li>TLS / HTTPS</li>
+                <li>Protected CI/CD variables</li>
+            </ul>
+        </section>
+
+        <!-- Flux commands -->
+        <section class="card">
+            <h2>FluxCD Verification</h2>
+
+            <p>Check all Flux resources:</p>
+            <div class="command">flux get all -A</div>
+
+            <p>Check Kustomizations:</p>
+            <div class="command">
+                kubectl get kustomizations -n flux-system
+            </div>
+
+            <p>Check GitRepositories:</p>
+            <div class="command">
+                kubectl get gitrepositories -n flux-system
+            </div>
+        </section>
+
+        <!-- Repository structure -->
+        <section class="card">
+            <h2>Repository Structure</h2>
+
+            <div class="command">
+                .gitlab-ci.yml
+            </div>
+
+            <div class="command">
+                kubernetes/dev
+            </div>
+
+            <div class="command">
+                kubernetes/test
+            </div>
+
+            <div class="command">
+                kubernetes/preprod
+            </div>
+
+            <div class="command">
+                kubernetes/prod
+            </div>
+
+            <div class="command">
+                gitops-dashboard/
+            </div>
+        </section>
+
+    </div>
+
+    <div class="footer">
+        DevSecOps CI/CD & GitOps — PFE Project
+    </div>
+
+</div>
+
+</body>
+</html>

@@ -1,0 +1,286 @@
+version: "3.8"
+
+# ---------------------------------------------------------------------------
+# Stack GitLab CE + GitLab Runner + DefectDojo (DAST/SAST/SCA reporting)
+# Toutes les valeurs sensibles sont injectées via un fichier .env (voir .env.example)
+# ---------------------------------------------------------------------------
+
+services:
+  gitlab:
+    image: gitlab/gitlab-ce:latest
+    container_name: gitlab
+    restart: always
+    extra_hosts:
+      - "${GITLAB_HOSTNAME}=${SERVER_IP}"
+    environment:
+      GITLAB_KAS_ENABLED: "true"
+      GITLAB_KAS_EXTERNAL_URL: "https://${GITLAB_HOSTNAME}:8443"
+      GITLAB_ROOT_PASSWORD: "${GITLAB_ROOT_PASSWORD}"
+      GITLAB_OMNIBUS_CONFIG: |
+        external_url 'https://${GITLAB_HOSTNAME}:8443'
+        nginx['listen_port'] = 8443
+        nginx['listen_https'] = true
+        nginx['redirect_http_to_https'] = true
+        nginx['listen_addresses'] = ['0.0.0.0','[::]']
+        nginx['ssl_certificate'] = "/etc/gitlab/ssl/server.crt"
+        nginx['ssl_certificate_key'] = "/etc/gitlab/ssl/server.key"
+        nginx['ssl_trusted_certificate'] = "/etc/gitlab/ssl/server.crt"
+        # KAS CONFIG
+        gitlab_kas['enable'] = true
+        gitlab_kas['external_url'] = 'wss://${GITLAB_HOSTNAME}:8443'
+        gitlab_rails['gitlab_kas_enabled'] = true
+        gitlab_kas['env'] = {
+          'SSL_CERT_DIR' => "/opt/gitlab/embedded/ssl/certs/"
+        }
+        # SSH
+        gitlab_rails['gitlab_shell_ssh_port'] = 2222
+        gitlab_rails['gitlab_host'] = '${GITLAB_HOSTNAME}'
+        gitlab_rails['gitlab_https'] = true
+        gitlab_rails['gitlab_port'] = 443
+        # Container Registry en HTTPS
+        registry_external_url 'https://${GITLAB_HOSTNAME}:5050'
+        registry['enable'] = true
+        registry['registry_http_addr'] = "0.0.0.0:5050"
+        registry_nginx['enable'] = true
+        registry_nginx['ssl_certificate'] = "/etc/gitlab/ssl/server.crt"
+        registry_nginx['ssl_certificate_key'] = "/etc/gitlab/ssl/server.key"
+        registry_nginx['listen_port'] = 5050
+    ports:
+      - '8443:8443'
+      - '8081:80'
+      - '2222:22'
+      - '5050:5050'
+    volumes:
+      - './gitlab/config:/etc/gitlab'
+      - './gitlab/logs:/var/log/gitlab'
+      - './gitlab/data:/var/opt/gitlab'
+      - './gitlab/ssl:/etc/gitlab/ssl'
+    networks:
+      - gitlabnet
+
+  gitlab-runner:
+    image: gitlab/gitlab-runner:latest
+    container_name: gitlab-runner
+    restart: always
+    depends_on:
+      - gitlab
+    privileged: true
+    extra_hosts:
+      - "${GITLAB_HOSTNAME}=${SERVER_IP}"
+    volumes:
+      - './gitlab-runner/config:/etc/gitlab-runner'
+      - '/var/run/docker.sock:/var/run/docker.sock'
+      - './gitlab/ssl:/etc/gitlab-runner/certs'
+      - './docker/certs.d:/etc/docker/certs.d'
+    environment:
+      - tls-ca-file=/etc/gitlab-runner/certs/server.crt
+    networks:
+      - gitlabnet
+
+  # --- DefectDojo services ---
+  defectdojo-nginx:
+    build:
+      context: ./defectdojo
+      dockerfile: "Dockerfile.nginx-${DEFECT_DOJO_OS:-debian}"
+    image: "defectdojo/defectdojo-nginx:${NGINX_VERSION:-latest}"
+    container_name: defectdojo-nginx
+    restart: always
+    depends_on:
+      defectdojo-uwsgi:
+        condition: service_started
+    environment:
+      NGINX_METRICS_ENABLED: "${NGINX_METRICS_ENABLED:-false}"
+      DD_UWSGI_HOST: "${DD_UWSGI_HOST:-defectdojo-uwsgi}"
+      DD_UWSGI_PORT: "${DD_UWSGI_PORT:-3031}"
+    volumes:
+      - defectdojo_media:/usr/share/nginx/html/media
+      - ./ssl-certs:/etc/nginx/ssl:ro
+    ports:
+      - target: 8080
+        published: ${DD_PORT:-8090}
+        protocol: tcp
+        mode: host
+      - target: 443
+        published: ${DD_TLS_PORT:-4438}
+        protocol: tcp
+        mode: host
+    networks:
+      - gitlabnet
+      - defectdojo-net
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+          cpus: '0.2'
+
+  defectdojo-uwsgi:
+    build:
+      context: ./defectdojo
+      dockerfile: "Dockerfile.django-${DEFECT_DOJO_OS:-debian}"
+      target: django
+    image: "defectdojo/defectdojo-django:${DJANGO_VERSION:-latest}"
+    container_name: defectdojo-uwsgi
+    restart: always
+    depends_on:
+      defectdojo-initializer:
+        condition: service_completed_successfully
+      defectdojo-postgres:
+        condition: service_started
+      defectdojo-redis:
+        condition: service_started
+    entrypoint: ['/wait-for-it.sh', '${DD_DATABASE_HOST:-defectdojo-postgres}:${DD_DATABASE_PORT:-5432}', '-t', '30', '--', '/entrypoint-uwsgi.sh']
+    environment:
+      DD_DEBUG: 'False'
+      DD_DJANGO_METRICS_ENABLED: "${DD_DJANGO_METRICS_ENABLED:-False}"
+      DD_ALLOWED_HOSTS: "${DD_ALLOWED_HOSTS:-*}"
+      DD_DATABASE_URL: ${DD_DATABASE_URL:-postgresql://defectdojo:defectdojo@defectdojo-postgres:5432/defectdojo}
+      DD_CELERY_BROKER_URL: ${DD_CELERY_BROKER_URL:-redis://defectdojo-redis:6379/0}
+      DD_SECRET_KEY: "${DD_SECRET_KEY}"
+      DD_CREDENTIAL_AES_256_KEY: "${DD_CREDENTIAL_AES_256_KEY}"
+      DD_DATABASE_READINESS_TIMEOUT: "${DD_DATABASE_READINESS_TIMEOUT:-30}"
+    volumes:
+      - type: bind
+        source: ./defectdojo/docker/extra_settings
+        target: /app/docker/extra_settings
+      - "defectdojo_media:${DD_MEDIA_ROOT:-/app/media}"
+    networks:
+      - defectdojo-net
+    deploy:
+      resources:
+        limits:
+          memory: 1G
+          cpus: '1.0'
+
+  defectdojo-celeryworker:
+    image: "defectdojo/defectdojo-django:${DJANGO_VERSION:-latest}"
+    container_name: defectdojo-celeryworker
+    restart: always
+    depends_on:
+      defectdojo-initializer:
+        condition: service_completed_successfully
+      defectdojo-postgres:
+        condition: service_started
+      defectdojo-redis:
+        condition: service_started
+    entrypoint: ['/wait-for-it.sh', '${DD_DATABASE_HOST:-defectdojo-postgres}:${DD_DATABASE_PORT:-5432}', '-t', '30', '--', '/entrypoint-celery-worker.sh']
+    environment:
+      DD_DATABASE_URL: ${DD_DATABASE_URL:-postgresql://defectdojo:defectdojo@defectdojo-postgres:5432/defectdojo}
+      DD_CELERY_BROKER_URL: ${DD_CELERY_BROKER_URL:-redis://defectdojo-redis:6379/0}
+      DD_SECRET_KEY: "${DD_SECRET_KEY}"
+      DD_CREDENTIAL_AES_256_KEY: "${DD_CREDENTIAL_AES_256_KEY}"
+      DD_DATABASE_READINESS_TIMEOUT: "${DD_DATABASE_READINESS_TIMEOUT:-30}"
+    volumes:
+      - type: bind
+        source: ./defectdojo/docker/extra_settings
+        target: /app/docker/extra_settings
+      - "defectdojo_media:${DD_MEDIA_ROOT:-/app/media}"
+    networks:
+      - defectdojo-net
+    deploy:
+      resources:
+        limits:
+          memory: 1G
+          cpus: '1.0'
+
+  defectdojo-celerybeat:
+    image: "defectdojo/defectdojo-django:${DJANGO_VERSION:-latest}"
+    container_name: defectdojo-celerybeat
+    restart: always
+    depends_on:
+      defectdojo-initializer:
+        condition: service_completed_successfully
+      defectdojo-postgres:
+        condition: service_started
+      defectdojo-redis:
+        condition: service_started
+    entrypoint: ['/wait-for-it.sh', '${DD_DATABASE_HOST:-defectdojo-postgres}:${DD_DATABASE_PORT:-5432}', '-t', '30', '--', '/entrypoint-celery-beat.sh']
+    environment:
+      DD_DATABASE_URL: ${DD_DATABASE_URL:-postgresql://defectdojo:defectdojo@defectdojo-postgres:5432/defectdojo}
+      DD_CELERY_BROKER_URL: ${DD_CELERY_BROKER_URL:-redis://defectdojo-redis:6379/0}
+      DD_SECRET_KEY: "${DD_SECRET_KEY}"
+      DD_CREDENTIAL_AES_256_KEY: "${DD_CREDENTIAL_AES_256_KEY}"
+      DD_DATABASE_READINESS_TIMEOUT: "${DD_DATABASE_READINESS_TIMEOUT:-30}"
+    volumes:
+      - type: bind
+        source: ./defectdojo/docker/extra_settings
+        target: /app/docker/extra_settings
+      - "defectdojo_media:${DD_MEDIA_ROOT:-/app/media}"
+    networks:
+      - defectdojo-net
+    deploy:
+      resources:
+        limits:
+          memory: 1G
+          cpus: '1.0'
+
+  defectdojo-initializer:
+    image: "defectdojo/defectdojo-django:${DJANGO_VERSION:-latest}"
+    container_name: defectdojo-initializer
+    depends_on:
+      defectdojo-postgres:
+        condition: service_started
+    entrypoint: ['/wait-for-it.sh', '${DD_DATABASE_HOST:-defectdojo-postgres}:${DD_DATABASE_PORT:-5432}', '--', '/entrypoint-initializer.sh']
+    environment:
+      DD_DATABASE_URL: ${DD_DATABASE_URL:-postgresql://defectdojo:defectdojo@defectdojo-postgres:5432/defectdojo}
+      DD_ADMIN_USER: "${DD_ADMIN_USER:-admin}"
+      DD_ADMIN_MAIL: "${DD_ADMIN_MAIL:-admin@example.com}"
+      DD_ADMIN_FIRST_NAME: "${DD_ADMIN_FIRST_NAME:-Admin}"
+      DD_ADMIN_LAST_NAME: "${DD_ADMIN_LAST_NAME:-User}"
+      DD_INITIALIZE: "${DD_INITIALIZE:-true}"
+      DD_SECRET_KEY: "${DD_SECRET_KEY}"
+      DD_CREDENTIAL_AES_256_KEY: "${DD_CREDENTIAL_AES_256_KEY}"
+      DD_DATABASE_READINESS_TIMEOUT: "${DD_DATABASE_READINESS_TIMEOUT:-30}"
+    volumes:
+      - type: bind
+        source: ./defectdojo/docker/extra_settings
+        target: /app/docker/extra_settings
+    networks:
+      - defectdojo-net
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+          cpus: '0.5'
+
+  defectdojo-postgres:
+    image: postgres:17.5-alpine
+    container_name: defectdojo-postgres
+    restart: always
+    environment:
+      POSTGRES_DB: ${DD_DATABASE_NAME:-defectdojo}
+      POSTGRES_USER: ${DD_DATABASE_USER:-defectdojo}
+      POSTGRES_PASSWORD: ${DD_DATABASE_PASSWORD}
+    volumes:
+      - defectdojo_postgres:/var/lib/postgresql/data
+    networks:
+      - defectdojo-net
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+          cpus: '0.5'
+
+  defectdojo-redis:
+    image: redis:7.2.9-alpine
+    container_name: defectdojo-redis
+    restart: always
+    volumes:
+      - defectdojo_redis:/data
+    networks:
+      - defectdojo-net
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+          cpus: '0.2'
+
+networks:
+  gitlabnet:
+    driver: bridge
+  defectdojo-net:
+    driver: bridge
+
+volumes:
+  defectdojo_postgres: {}
+  defectdojo_media: {}
+  defectdojo_redis: {}
